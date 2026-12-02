@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { DEFAULT_PAGE_SIZE, ResponseFormat } from "../constants.js";
+import { DEFAULT_PAGE_SIZE, FETCH_ALL_PAGE_SIZE, ResponseFormat } from "../constants.js";
 import {
   AccountDetailSchema,
   AccountMutationOutput,
@@ -16,7 +16,7 @@ import {
   type UpdateAccountInput,
   UpdateAccountSchema
 } from "../schemas/accounts.js";
-import { fortnoxRequest } from "../services/api.js";
+import { fetchAllPages, fortnoxRequest } from "../services/api.js";
 import {
   buildErrorResponse,
   buildPaginationMeta,
@@ -62,6 +62,30 @@ interface AccountResponse {
 }
 
 /**
+ * Fortnox's `GET /3/accounts` accepts only `limit`, `page`, `financialyear`,
+ * `sru`, `lastmodified` and `sortby`/`sortorder` — every filter parameter is
+ * rejected with `400 Ogiltig parameter i anropet` (verified live against
+ * account numbers, `find`, `description`, `fromaccount` and `toaccount`). The
+ * filters the tool advertises are therefore applied here, after fetching.
+ */
+export function filterAccounts<T extends { Number: number; Description: string }>(
+  accounts: T[],
+  filter: {
+    search_description?: string | undefined;
+    from_account?: number | undefined;
+    to_account?: number | undefined;
+  }
+): T[] {
+  const needle = filter.search_description?.trim().toLowerCase();
+  return accounts.filter((account) => {
+    if (filter.from_account !== undefined && account.Number < filter.from_account) return false;
+    if (filter.to_account !== undefined && account.Number > filter.to_account) return false;
+    if (needle && !account.Description.toLowerCase().includes(needle)) return false;
+    return true;
+  });
+}
+
+/**
  * Register all account-related tools
  */
 export function registerAccountTools(server: McpServer): void {
@@ -82,31 +106,54 @@ export function registerAccountTools(server: McpServer): void {
     },
     async (params: ListAccountsInput) => {
       try {
-        const queryParams: Record<string, string | number | boolean | undefined> = {
-          limit: params.limit ?? DEFAULT_PAGE_SIZE,
-          page: params.page ?? 1
-        };
+        const page = params.page ?? 1;
+        const limit = params.limit ?? DEFAULT_PAGE_SIZE;
+        const hasFilters =
+          params.search_description !== undefined ||
+          params.from_account !== undefined ||
+          params.to_account !== undefined;
 
-        if (params.search_description) queryParams.description = params.search_description;
-        if (params.from_account) queryParams.fromaccount = params.from_account;
-        if (params.to_account) queryParams.toaccount = params.to_account;
+        let accounts: FortnoxAccountListItem[];
+        let total: number;
 
-        const response = await fortnoxRequest<AccountListResponse>(
-          "/3/accounts",
-          "GET",
-          undefined,
-          queryParams
-        );
-        const accounts = response.Accounts || [];
-        const total = response.MetaInformation?.["@TotalResources"] || accounts.length;
+        if (!hasFilters) {
+          const response = await fortnoxRequest<AccountListResponse>(
+            "/3/accounts",
+            "GET",
+            undefined,
+            { limit, page }
+          );
+          accounts = response.Accounts || [];
+          total = response.MetaInformation?.["@TotalResources"] ?? accounts.length;
+        } else {
+          if (
+            params.from_account !== undefined &&
+            params.to_account !== undefined &&
+            params.from_account > params.to_account
+          ) {
+            throw new Error(
+              `from_account (${params.from_account}) must be less than or equal to to_account (${params.to_account}).`
+            );
+          }
+
+          // Fortnox cannot filter this endpoint, so read the whole chart and
+          // filter locally before paginating the result set.
+          const fetched = await fetchAllPages<FortnoxAccountListItem, AccountListResponse>(
+            "/3/accounts",
+            {},
+            (response) => response.Accounts ?? [],
+            (response) =>
+              response.MetaInformation?.["@TotalResources"] ?? response.Accounts?.length ?? 0,
+            { pageSize: FETCH_ALL_PAGE_SIZE, delayBetweenPages: 0 }
+          );
+          const filtered = filterAccounts(fetched.items, params);
+          const start = (page - 1) * limit;
+          accounts = filtered.slice(start, start + limit);
+          total = filtered.length;
+        }
 
         const output = {
-          ...buildPaginationMeta(
-            total,
-            params.page ?? 1,
-            params.limit ?? DEFAULT_PAGE_SIZE,
-            accounts.length
-          ),
+          ...buildPaginationMeta(total, page, limit, accounts.length),
           accounts: accounts.map((a) => ({
             account_number: a.Number,
             description: a.Description,
@@ -122,8 +169,8 @@ export function registerAccountTools(server: McpServer): void {
             "Chart of Accounts",
             accounts,
             total,
-            params.page ?? 1,
-            params.limit ?? DEFAULT_PAGE_SIZE,
+            page,
+            limit,
             (a) => `- **${a.Number}**: ${a.Description}${a.Active === false ? " *(inactive)*" : ""}`
           );
         }

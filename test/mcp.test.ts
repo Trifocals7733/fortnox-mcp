@@ -9,6 +9,7 @@ import { ListOrdersOutput } from "../src/schemas/orders.js";
 import { createMcpServer } from "../src/server/mcp.js";
 import { mcpSchema } from "../src/services/mcpSchema.js";
 import { RateLimiter, rateLimiterLayer } from "../src/services/rateLimiter.js";
+import { filterAccounts } from "../src/tools/accounts.js";
 
 const baseline = JSON.parse(readFileSync("test/tools-baseline.json", "utf8")) as {
   name: string;
@@ -144,4 +145,36 @@ test("the requested OAuth scopes cover every API area the tools call", () => {
   ]) {
     assert.ok(FORTNOX_SCOPES.includes(scope), `missing scope: ${scope}`);
   }
+});
+
+test("account filters are applied locally, because the API rejects them", () => {
+  const chart = [
+    { Number: 1000, Description: "Utvecklingsutgifter" },
+    { Number: 1930, Description: "Företagskonto" },
+    { Number: 1938, Description: "Fortnox betalkonto" },
+    { Number: 2890, Description: "Övriga kortfristiga skulder" },
+    { Number: 6540, Description: "IT-tjänster" }
+  ];
+
+  assert.deepEqual(
+    filterAccounts(chart, { from_account: 1900, to_account: 1999 }).map((a) => a.Number),
+    [1930, 1938],
+    "account-number range"
+  );
+  assert.deepEqual(
+    filterAccounts(chart, { search_description: "KONTO" }).map((a) => a.Number),
+    [1930, 1938],
+    "description search is case-insensitive"
+  );
+  assert.deepEqual(
+    filterAccounts(chart, { search_description: "konto", from_account: 1935 }).map((a) => a.Number),
+    [1938],
+    "range and description combine"
+  );
+  assert.deepEqual(
+    filterAccounts(chart, { search_description: "  " }).map((a) => a.Number),
+    [1000, 1930, 1938, 2890, 6540],
+    "a blank search does not filter"
+  );
+  assert.equal(filterAccounts(chart, {}).length, chart.length, "no filters returns the chart");
 });
