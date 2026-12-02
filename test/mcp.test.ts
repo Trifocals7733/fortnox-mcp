@@ -4,12 +4,13 @@ import { test } from "node:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { Effect } from "effect";
 import { FORTNOX_SCOPES } from "../src/auth/credentials.js";
+import { AccountDetailSchema } from "../src/schemas/accounts.js";
 import { ListInvoicesOutput, ListInvoicesSchema } from "../src/schemas/invoices.js";
 import { ListOrdersOutput } from "../src/schemas/orders.js";
 import { createMcpServer } from "../src/server/mcp.js";
 import { mcpSchema } from "../src/services/mcpSchema.js";
 import { RateLimiter, rateLimiterLayer } from "../src/services/rateLimiter.js";
-import { filterAccounts } from "../src/tools/accounts.js";
+import { filterAccounts, toAccountDetail } from "../src/tools/accounts.js";
 
 const baseline = JSON.parse(readFileSync("test/tools-baseline.json", "utf8")) as {
   name: string;
@@ -177,4 +178,34 @@ test("account filters are applied locally, because the API rejects them", () => 
     "a blank search does not filter"
   );
   assert.equal(filterAccounts(chart, {}).length, chart.length, "no filters returns the chart");
+});
+
+test("account details coerce the fields Fortnox types differently", () => {
+  const raw = {
+    Number: 1930,
+    Description: "Företagskonto",
+    Active: true,
+    SRU: 7281,
+    VATCode: null,
+    BalanceBroughtForward: 0,
+    BalanceCarriedForward: -682.6,
+    CostCenterSettings: "ALLOWED",
+    ProjectSettings: "ALLOWED",
+    Year: 1
+  };
+  const detail = toAccountDetail(raw as never);
+
+  assert.equal(detail.sru_code, "7281", "numeric SRU must become a string");
+  assert.equal(detail.vat_code, null);
+  assert.equal(detail.balance_carried_forward, -682.6);
+  assert.equal(detail.year, 1);
+
+  const validate = mcpSchema(AccountDetailSchema) as any;
+  const result = validate["~standard"].validate(detail);
+  assert.ok(!("issues" in result), `detail rejected: ${JSON.stringify(result)}`);
+
+  const bare = toAccountDetail({ Number: 1010, Description: "Utvecklingsutgifter" } as never);
+  assert.equal(bare.sru_code, null, "a missing SRU is null, not the string 'undefined'");
+  assert.equal(bare.balance_carried_forward, 0);
+  assert.ok(!("issues" in (mcpSchema(AccountDetailSchema) as any)["~standard"].validate(bare)));
 });

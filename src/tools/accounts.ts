@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { DEFAULT_PAGE_SIZE, FETCH_ALL_PAGE_SIZE, ResponseFormat } from "../constants.js";
 import {
+  type AccountDetail,
   AccountDetailSchema,
   AccountMutationOutput,
   type CreateAccountInput,
@@ -16,7 +17,7 @@ import {
   type UpdateAccountInput,
   UpdateAccountSchema
 } from "../schemas/accounts.js";
-import { fetchAllPages, fortnoxRequest } from "../services/api.js";
+import { asNumber, fetchAllPages, fortnoxRequest } from "../services/api.js";
 import {
   buildErrorResponse,
   buildPaginationMeta,
@@ -83,6 +84,37 @@ export function filterAccounts<T extends { Number: number; Description: string }
     if (needle && !account.Description.toLowerCase().includes(needle)) return false;
     return true;
   });
+}
+
+/**
+ * Map a Fortnox account onto the published detail shape.
+ *
+ * Fortnox types `SRU` as a number while the tool's output schema has always
+ * declared `sru_code` as `string | null`; the mismatch made every
+ * `fortnox_get_account` call fail output validation, because the whole chart
+ * carries an SRU code. Coerce here rather than widening the published
+ * contract. Balances go through `asNumber` for the same reason.
+ */
+export function toAccountDetail(account: FortnoxAccount): AccountDetail {
+  return {
+    account_number: account.Number,
+    description: account.Description,
+    active: account.Active ?? true,
+    vat_code:
+      account.VATCode === undefined || account.VATCode === null ? null : String(account.VATCode),
+    balance_brought_forward: asNumber(account.BalanceBroughtForward),
+    balance_carried_forward: asNumber(account.BalanceCarriedForward),
+    cost_center_settings:
+      account.CostCenterSettings === undefined || account.CostCenterSettings === null
+        ? null
+        : String(account.CostCenterSettings),
+    project_settings:
+      account.ProjectSettings === undefined || account.ProjectSettings === null
+        ? null
+        : String(account.ProjectSettings),
+    sru_code: account.SRU === undefined || account.SRU === null ? null : String(account.SRU),
+    year: account.Year === undefined || account.Year === null ? null : asNumber(account.Year)
+  };
 }
 
 /**
@@ -204,18 +236,7 @@ export function registerAccountTools(server: McpServer): void {
         );
         const account = response.Account;
 
-        const output = {
-          account_number: account.Number,
-          description: account.Description,
-          active: account.Active ?? true,
-          vat_code: account.VATCode || null,
-          balance_brought_forward: account.BalanceBroughtForward || 0,
-          balance_carried_forward: account.BalanceCarriedForward || 0,
-          cost_center_settings: account.CostCenterSettings || null,
-          project_settings: account.ProjectSettings || null,
-          sru_code: account.SRU || null,
-          year: account.Year || null
-        };
+        const output = toAccountDetail(account);
 
         let textContent: string;
         if (params.response_format === ResponseFormat.JSON) {
